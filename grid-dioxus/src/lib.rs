@@ -50,6 +50,7 @@ mod erased;
 #[cfg(grid_erased)]
 mod erased_render;
 mod grid_export;
+mod headless;
 mod mode;
 mod storage;
 
@@ -60,6 +61,8 @@ pub use data_grid::{
 };
 pub use date_range::{Date, DateRangePicker};
 pub use grid_export::{ExportData, ExportFormat};
+pub use grid_state::ViewMode;
+pub use headless::{use_data_grid, DataGridController, HeadlessGridConfig};
 
 // Re-export the headless engine so consumers can build queries, providers and
 // state without adding the core crates to their own manifest.

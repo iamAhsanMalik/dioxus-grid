@@ -22,6 +22,7 @@
 
 use std::collections::HashMap;
 
+use dioxus::html::input_data::keyboard_types::NamedKey;
 use dioxus::prelude::*;
 
 use crate::data_grid::{FilterKind, GridAlign};
@@ -114,6 +115,7 @@ pub fn ErasedDataGrid(grid: ReadSignal<ErasedGrid>, state: ErasedState) -> Eleme
             class: "dxg-root",
             "data-view": "table",
             "data-loading": if is_loading { "true" },
+            ..g.attributes.clone(),
 
             // ── Toolbar (select-page · search · group · view toggle) ─────────
             if g.has_search || show_card_toggle || selectable || g.callbacks.on_export.is_some()
@@ -405,12 +407,20 @@ pub fn ErasedDataGrid(grid: ReadSignal<ErasedGrid>, state: ErasedState) -> Eleme
             }
 
             if is_loading {
-                div { class: "dxg-state-box dxg-loading",
-                    span { role: "status", "aria-label": "Loading", "data-grid-spinner": "true" }
-                    span { class: "dxg-state-text", "Loading…" }
+                if let Some(custom_loading) = g.loading_slot.clone() {
+                    div { class: "dxg-state-box dxg-loading", {custom_loading} }
+                } else {
+                    div { class: "dxg-state-box dxg-loading",
+                        span { role: "status", "aria-label": "Loading", "data-grid-spinner": "true" }
+                        span { class: "dxg-state-text", "Loading…" }
+                    }
                 }
             } else if is_empty {
-                div { class: "dxg-state-box dxg-empty", "{g.empty_label}" }
+                if let Some(custom_empty) = g.empty.clone() {
+                    div { class: "dxg-state-box dxg-empty", {custom_empty} }
+                } else {
+                    div { class: "dxg-state-box dxg-empty", "{g.empty_label}" }
+                }
             } else if is_card {
                 // ── Card / gallery view ──────────────────────────────────────
                 div { class: "dxg-card-grid",
@@ -657,8 +667,8 @@ pub fn ErasedDataGrid(grid: ReadSignal<ErasedGrid>, state: ErasedState) -> Eleme
                                                                                 onkeydown: {
                                                                                     let mut commit = commit.clone();
                                                                                     move |e: KeyboardEvent| match e.key() {
-                                                                                        Key::Enter => { e.prevent_default(); commit(); }
-                                                                                        Key::Escape => { e.prevent_default(); editing.set(None); }
+                                                                                        Key::Named(NamedKey::Enter) => { e.prevent_default(); commit(); }
+                                                                                        Key::Named(NamedKey::Escape) => { e.prevent_default(); editing.set(None); }
                                                                                         _ => {}
                                                                                     }
                                                                                 },

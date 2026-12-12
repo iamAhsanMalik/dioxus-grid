@@ -131,6 +131,9 @@ pub struct ErasedGrid {
     // Slots the host passed as already-built Elements (naturally erased).
     pub toolbar: Option<Element>,
     pub bulk: Option<Element>,
+    pub empty: Option<Element>,
+    pub loading_slot: Option<Element>,
+    pub attributes: Vec<Attribute>,
 }
 
 /// The interaction state the renderer mutates and the shell re-queries on. Owned

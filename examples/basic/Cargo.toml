@@ -14,7 +14,7 @@ name = "grid-basic-example"
 path = "src/main.rs"
 
 [dependencies]
-dioxus = { version = "0.7", features = ["web"] }
+dioxus = { version = "0.8.0-alpha.4", features = ["web"] }
 grid-dioxus = { path = "../../grid-dioxus", features = ["web"] }
 
 # Only to read `?embed=1` off the URL, so the docs iframe can drop the page chrome.
