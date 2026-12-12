@@ -78,3 +78,17 @@ fn CustomLayoutAndHeadlessDemo() -> Element {
 
 #[test]
 fn readme_example_compiles() {}
+
+#[test]
+fn static_ssr_renders_data_grid_and_headless_layout_to_html() {
+    let html_default = dioxus_ssr::render_element(rsx! { Demo {} });
+    assert!(html_default.contains("dxg-root"), "expected .dxg-root in SSR HTML");
+    assert!(html_default.contains("Widget"), "expected row content in SSR HTML");
+    assert!(html_default.contains("12"), "expected numeric cell in SSR HTML");
+    assert!(!html_default.contains("<script"), "static SSR must ship Zero-JS");
+
+    let html_custom = dioxus_ssr::render_element(rsx! { CustomLayoutAndHeadlessDemo {} });
+    assert!(html_custom.contains("adoreka-custom-grid"), "expected custom class in SSR HTML");
+    assert!(html_custom.contains("Custom pagination footer"), "expected custom footer slot in SSR HTML");
+    assert!(html_custom.contains("Sort (1)"), "expected headless controller row count in SSR HTML");
+}
