@@ -823,7 +823,9 @@ pub fn ErasedDataGrid(grid: ReadSignal<ErasedGrid>, state: ErasedState) -> Eleme
             }
 
             // ── Pagination footer (both table + card views) ──────────────────
-            if !is_loading && !is_empty && (g.page_count > 1 || g.total > gs.read().page_size()) {
+            if let Some(custom_footer) = g.footer.clone() {
+                {custom_footer}
+            } else if !is_loading && !is_empty && (g.page_count > 1 || g.total > gs.read().page_size()) {
                 {
                     let cur = g.page;
                     let pages = g.page_count;

@@ -61,6 +61,7 @@ pub use data_grid::{
 };
 pub use date_range::{Date, DateRangePicker};
 pub use grid_export::{ExportData, ExportFormat};
+pub use grid_plugin_api::{AggValue, FilterOp};
 pub use grid_state::ViewMode;
 pub use headless::{use_data_grid, DataGridController, HeadlessGridConfig};
 

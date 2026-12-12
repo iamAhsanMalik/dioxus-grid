@@ -843,6 +843,9 @@ pub struct DataGridProps<T: Clone + PartialEq + 'static> {
     /// Falls back to the built-in `Spinner` when `None`.
     #[props(default)]
     pub loading_slot: Option<Element>,
+    /// Optional custom footer/pagination element replacing the built-in `.dxg-pagination` bar.
+    #[props(default)]
+    pub footer: Option<Element>,
     /// Extra global attributes (`class`, `style`, `id`, `data-*`) spread onto `.dxg-root`.
     #[props(extends = GlobalAttributes)]
     pub attributes: Vec<Attribute>,
@@ -1049,6 +1052,7 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
         bulk: props.bulk.clone(),
         empty: props.empty.clone(),
         loading_slot: props.loading_slot.clone(),
+        footer: props.footer.clone(),
         attributes: props.attributes.clone(),
     };
 
@@ -3529,10 +3533,10 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
                 }
             }
 
-            // ── Footer: range · page-size · pager ────────────────────────────
-            // Full: always shown when there are rows. Minimal: only when the data
-            // actually spills past one page (otherwise a small set shows no footer).
-            if !props.loading && total > 0 && (!minimal || pages > 1) {
+            // ── Footer: custom slot or range · page-size · pager ─────────────
+            if let Some(custom_footer) = props.footer.clone() {
+                {custom_footer}
+            } else if !props.loading && total > 0 && (!minimal || pages > 1) {
                 div { class: "dxg-pagination",
                     span { class: "dxg-page-range", "Showing {from}–{to} of {total}" }
                     div { class: "dxg-toolbar-spacer" }

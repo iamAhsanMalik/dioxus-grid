@@ -133,6 +133,7 @@ pub struct ErasedGrid {
     pub bulk: Option<Element>,
     pub empty: Option<Element>,
     pub loading_slot: Option<Element>,
+    pub footer: Option<Element>,
     pub attributes: Vec<Attribute>,
 }
 
