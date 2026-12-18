@@ -73,7 +73,7 @@ impl CellValue {
         match (self, other) {
             (CellValue::Empty, CellValue::Empty) => Ordering::Equal,
             (CellValue::Bool(a), CellValue::Bool(b)) => a.cmp(b),
-            (CellValue::Text(a), CellValue::Text(b)) => a.to_lowercase().cmp(&b.to_lowercase()),
+            (CellValue::Text(a), CellValue::Text(b)) => cmp_ignore_case(a, b),
             _ => {
                 // Int/Number compare numerically across the two numeric variants.
                 if let (Some(a), Some(b)) = (self.as_f64(), other.as_f64()) {
@@ -99,6 +99,35 @@ impl CellValue {
 // it. This deliberately differs from raw `f64`: within a `CellValue`,
 // `Number(NaN) == Number(NaN)` is **true**, which is what makes [`Ord`]/[`Eq`]
 // reflexive (and lets a column of NaNs sort and dedup sanely).
+
+/// Zero-allocation case-insensitive comparison with an ASCII fast path.
+fn cmp_ignore_case(a: &str, b: &str) -> Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        for (ab, bb) in a.bytes().zip(b.bytes()) {
+            let ord = ab.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        }
+        return a.len().cmp(&b.len());
+    }
+    let mut a_chars = a.chars().flat_map(char::to_lowercase);
+    let mut b_chars = b.chars().flat_map(char::to_lowercase);
+    loop {
+        match (a_chars.next(), b_chars.next()) {
+            (Some(ac), Some(bc)) => {
+                let ord = ac.cmp(&bc);
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+        }
+    }
+}
+
 impl PartialEq for CellValue {
     fn eq(&self, other: &Self) -> bool {
         self.total_cmp(other) == Ordering::Equal

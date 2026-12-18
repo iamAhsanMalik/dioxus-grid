@@ -107,21 +107,16 @@ impl<'c, T: Clone + 'static> LocalProvider<'c, T> {
             None
         }
     }
-
-    /// Whether one row passes a single filter (mirrors `FilterStage::matches` but
-    /// over a row reference, so no row is cloned to test it).
-    fn row_matches(&self, row: &T, f: &Filter) -> bool {
-        match self.project(&f.key) {
-            Some(p) => f.matches_value(&p(row)),
-            None => true, // a filter on an unprojectable column is inert
-        }
-    }
 }
 
 impl<T: Clone + 'static> DataProvider<T> for LocalProvider<'_, T> {
     fn query(&self, q: &GridQuery) -> GridPage<T> {
-        // 1) Start from all indices, narrow by global search, then by each filter.
-        //    We carry indices — never the rows — through the whole pipeline.
+        // 1) Pre-resolve column projections once per query instead of per row.
+        let resolved_filters: Vec<(&Filter, Option<BorrowedProjection<'_, T>>)> =
+            q.filters.filters.iter().map(|f| (f, self.project(&f.key))).collect();
+
+        // Start from all indices, narrow by global search, then by each filter.
+        // We carry indices — never the rows — through the whole pipeline.
         let needle = q.search.trim().to_lowercase();
         let mut idx: Vec<usize> = (0..self.rows.len())
             .filter(|&i| {
@@ -133,11 +128,13 @@ impl<T: Clone + 'static> DataProvider<T> for LocalProvider<'_, T> {
                         }
                     }
                 }
+                let matches_one = |&(f, ref proj): &(&Filter, Option<BorrowedProjection<'_, T>>)| match proj {
+                    Some(p) => f.matches_value(&p(row)),
+                    None => true,
+                };
                 match q.filters.combine {
-                    Combine::All => q.filters.filters.iter().all(|f| self.row_matches(row, f)),
-                    Combine::Any => {
-                        q.filters.filters.is_empty() || q.filters.filters.iter().any(|f| self.row_matches(row, f))
-                    }
+                    Combine::All => resolved_filters.iter().all(matches_one),
+                    Combine::Any => resolved_filters.is_empty() || resolved_filters.iter().any(matches_one),
                 }
             })
             .collect();

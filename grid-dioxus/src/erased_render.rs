@@ -476,7 +476,12 @@ pub fn ErasedDataGrid(grid: ReadSignal<ErasedGrid>, state: ErasedState) -> Eleme
                 }
             } else {
                 div { class: "dxg-scroll",
-                    table { class: "dxg-table", role: "grid", "aria-rowcount": "{g.total}",
+                    table {
+                        class: "dxg-table",
+                        role: "grid",
+                        "aria-multiselectable": if selectable { "true" },
+                        "aria-rowcount": "{g.total}",
+                        "aria-colcount": "{g.columns.len() + usize::from(selectable) + usize::from(has_actions)}",
                         thead { "data-grid-thead": "true",
                             tr { class: "dxg-headrow", role: "row",
                                 if selectable {
@@ -581,20 +586,22 @@ pub fn ErasedDataGrid(grid: ReadSignal<ErasedGrid>, state: ErasedState) -> Eleme
                                     });
                                     let ncols = g.columns.len() + (g.selectable as usize) + (has_actions as usize);
                                     rsx! {
-                                        if let Some(gh) = group_header {
-                                            tr {
-                                                key: "g-{row.id}",
-                                                class: "dxg-group-header",
-                                                td { class: "dxg-group-header-cell", colspan: "{ncols.max(1)}",
-                                                    div { class: "dxg-group-header-inner",
-                                                        span { class: "dxg-group-label", "{gh}" }
+                                        Fragment { key: "{row.id}",
+                                            if let Some(gh) = group_header {
+                                                tr {
+                                                    class: "dxg-group-header",
+                                                    td { class: "dxg-group-header-cell", colspan: "{ncols.max(1)}",
+                                                        div { class: "dxg-group-header-inner",
+                                                            span { class: "dxg-group-label", "{gh}" }
+                                                        }
                                                     }
                                                 }
                                             }
-                                        }
-                                        tr {
+                                            tr {
                                             class: "dxg-row",
                                             role: "row",
+                                            "aria-rowindex": "{g.page * gs.read().page_size() + ri + 2}",
+                                            "aria-selected": if is_sel { "true" } else { "false" },
                                             "data-selected": if is_sel { "true" },
                                             "data-clickable": if on_click.is_some() { "true" },
                                             onclick: move |_| { if let Some(f) = &on_click { f(); } },
@@ -749,6 +756,7 @@ pub fn ErasedDataGrid(grid: ReadSignal<ErasedGrid>, state: ErasedState) -> Eleme
                                                     }
                                                 }
                                             }
+                                        }
                                         }
                                     }
                                 }

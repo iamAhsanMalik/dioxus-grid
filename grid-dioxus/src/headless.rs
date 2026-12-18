@@ -186,22 +186,7 @@ impl<T: Clone + PartialEq + 'static> DataGridController<T> {
     }
 
     pub fn clear_sorts(&mut self) {
-        if let Some(s) = self.state.read().sort() {
-            let k = s.key().to_string();
-            let _ = k;
-        }
-        let page_size = self.state.read().page_size();
-        let view = self.state.read().view();
-        let search = self.state.read().search().to_string();
-        let selected = self.state.read().selected_ids();
-        let mut fresh = GridState::new(page_size, view.is_card());
-        if !search.is_empty() {
-            fresh.set_search(search);
-        }
-        for id in selected {
-            fresh.toggle_row(&id);
-        }
-        self.state.set(fresh);
+        self.state.write().clear_sort();
         self.extra_sorts.write().clear();
     }
 
@@ -307,7 +292,7 @@ impl<T: Clone + PartialEq + 'static> DataGridController<T> {
         let fmap = self.filters.read();
         let xs = self.extra_sorts.read();
         let aggs = self.aggregates_cfg.read();
-        build_grid_query(&gs, &fmap, &xs, &aggs)
+        build_grid_query(gs.model(), &fmap, &xs, &aggs)
     }
 
     /// Export all matching rows (after search, filters, and multi-sort across
@@ -386,7 +371,7 @@ fn build_column_defs<T>(
 }
 
 fn build_grid_query(
-    gs: &GridState,
+    model: &grid_core::QueryModel,
     fmap: &HashMap<&'static str, (FilterOp, String)>,
     xs: &[(&'static str, bool)],
     aggs: &[(&'static str, Aggregate)],
@@ -396,18 +381,18 @@ fn build_grid_query(
         filters = filters.with(Filter::new(k, op.clone(), v.clone()));
     }
     let mut sort = MultiSort::new();
-    if let Some(s) = gs.sort() {
+    if let Some(s) = model.sort.clone() {
         sort = sort.then(s);
     }
     for &(k, asc) in xs {
         sort = sort.then(if asc { Sort::asc(k) } else { Sort::desc(k) });
     }
     GridQuery {
-        search: gs.search().to_string(),
+        search: model.search.clone(),
         filters,
         sort,
-        page: gs.page(),
-        page_size: gs.page_size(),
+        page: model.page,
+        page_size: model.page_size,
         aggregates: aggs.iter().map(|&(k, a)| (k.to_string(), a)).collect(),
     }
 }
@@ -438,12 +423,16 @@ pub fn use_data_grid<T: Clone + PartialEq + 'static>(config: HeadlessGridConfig<
 
     let search_text = config.search_text;
 
+    // Isolate the query-defining fields of `GridState` so selection and view-mode
+    // toggles do not re-run the filter/sort/paginate pipeline.
+    let query_model = use_memo(move || state.read().model().clone());
+
     let page_memo = use_memo(move || {
         if let Some(rp) = remote_sig.read().clone() {
             return rp;
         }
         let current_rows = rows_sig.read().clone();
-        let gs = state.read();
+        let model = query_model.read();
         let fmap = filters.read();
         let xs = extra_sorts.read();
         let sk = sort_keys.read();
@@ -455,7 +444,7 @@ pub fn use_data_grid<T: Clone + PartialEq + 'static>(config: HeadlessGridConfig<
         if let Some(st) = search_text {
             provider = provider.search(st);
         }
-        let q = build_grid_query(&gs, &fmap, &xs, &aggs);
+        let q = build_grid_query(&model, &fmap, &xs, &aggs);
         provider.query(&q)
     });
 

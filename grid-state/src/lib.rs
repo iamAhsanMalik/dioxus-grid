@@ -88,6 +88,14 @@ impl GridState {
 
     // ── query intents (all reset the page, like the component) ───────────────
 
+    /// Clear any active sort and jump back to page 0.
+    pub fn clear_sort(&mut self) {
+        if self.model.sort.is_some() {
+            self.model.sort = None;
+            self.model.page = 0;
+        }
+    }
+
     pub fn set_search(&mut self, q: impl Into<String>) {
         self.model.search = q.into();
         self.model.page = 0;

@@ -11,10 +11,7 @@ edition = "2021"
 rust-version = "1.85.0"
 license = "MIT OR Apache-2.0"
 authors = ["Ahsan Malik"]
-homepage = "https://github.com/iamAhsanMalik/dioxus-grid"
 repository = "https://github.com/iamAhsanMalik/dioxus-grid"
-keywords = ["gui", "dioxus", "datagrid", "table", "wasm"]
-categories = ["gui", "wasm"]
 
 [workspace.dependencies]
 dioxus = { version = "0.8.0-alpha.4" }

@@ -6,7 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-homepage.workspace = true
 repository.workspace = true
 keywords = ["dioxus", "datagrid", "table", "grid", "wasm"]
 categories = ["gui", "wasm"]
@@ -26,6 +25,22 @@ web-sys = { version = "0.3", optional = true, features = ["Window", "Storage"] }
 # web these are typically produced server-side, so leave `export-rich` off for wasm.
 rust_xlsxwriter = { version = "0.79", optional = true }
 krilla = { version = "0.4", optional = true }
+
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = [
+    "Window",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "HtmlAnchorElement",
+    "Blob",
+    "BlobPropertyBag",
+    "Url",
+    "Storage",
+] }
 
 [features]
 default = []
