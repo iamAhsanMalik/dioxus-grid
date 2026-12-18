@@ -456,10 +456,28 @@ fn engine_columns<T: Clone + PartialEq + 'static>(cols: &[GridColumn<T>]) -> Vec
 /// Assemble the transport-agnostic [`GridQuery`] from the live UI state. One
 /// definition feeds both the memoized page query and the CSV export (which only
 /// overrides `page`/`page_size`).
+static NEXT_GRID_DOM_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn focus_kbd_cell_dom(grid_dom_id: &str) {
+    use wasm_bindgen::JsCast;
+    let selector = format!("#{grid_dom_id} td[data-kbd-focus='true']");
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector(&selector).ok().flatten())
+        .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+    {
+        let _ = el.focus();
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn focus_kbd_cell_dom(_grid_dom_id: &str) {}
+
 fn build_grid_query<T: Clone + PartialEq + 'static>(
     cols: &[GridColumn<T>],
     filters: &HashMap<&'static str, (FilterOp, String)>,
-    state: &GridState,
+    model: &grid_core::QueryModel,
     extra_sorts: &[(&'static str, bool)],
     group_by: Option<&'static str>,
 ) -> GridQuery {
@@ -476,7 +494,7 @@ fn build_grid_query<T: Clone + PartialEq + 'static>(
     if let Some(gk) = group_by {
         sort = sort.then(Sort::new(gk, true));
     }
-    if let Some(s) = state.sort() {
+    if let Some(s) = model.sort.clone() {
         sort = sort.then(s);
     }
     for (k, asc) in extra_sorts.iter() {
@@ -484,11 +502,11 @@ fn build_grid_query<T: Clone + PartialEq + 'static>(
     }
     let aggregates = cols.iter().filter_map(|c| c.aggregate.map(|a| (c.key.to_string(), a))).collect();
     GridQuery {
-        search: state.search().to_string(),
+        search: model.search.clone(),
         filters: filter_model,
         sort,
-        page: state.page(),
-        page_size: state.page_size(),
+        page: model.page,
+        page_size: model.page_size,
         aggregates,
     }
 }
@@ -899,10 +917,14 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
     let state = ErasedState { grid, filters, extra_sorts, group_by };
 
     // Mirror `rows` into a signal so the page memo reacts to dataset changes.
+    // Pointer equality is O(1) instead of scanning every row on each render.
     let mut rows_sig = use_signal(|| props.rows.clone());
-    if *rows_sig.peek() != props.rows {
+    if !Rc::ptr_eq(&rows_sig.peek(), &props.rows) {
         rows_sig.set(props.rows.clone());
     }
+
+    // Isolate query-defining fields so selection and view toggles never re-run the query.
+    let query_model = use_memo(move || grid.read().model().clone());
 
     // Run the engine query → the visible page (indices into the dataset). Memoized
     // so it only recomputes when search/filter/sort/page/rows change.
@@ -910,7 +932,8 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
         let cols = props.columns.clone();
         let search_text = props.search_text;
         use_memo(move || {
-            let q = build_grid_query(&cols, &filters.read(), &grid.read(), &extra_sorts.read(), *group_by.read());
+            let q =
+                build_grid_query(&cols, &filters.read(), &query_model.read(), &extra_sorts.read(), *group_by.read());
             let ecols = engine_columns(&cols);
             LocalProvider::new(rows_sig.read().clone(), &ecols).search_opt(search_text).query(&q)
         })
@@ -969,7 +992,7 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
         let search = props.search_text;
         Rc::new(move |format: ExportFormat, scope_all: bool| {
             // Export keeps the user's sort but never the grouping — a flat file.
-            let mut q = build_grid_query(&cols, &filters.read(), &grid.read(), &extra_sorts.read(), None);
+            let mut q = build_grid_query(&cols, &filters.read(), grid.read().model(), &extra_sorts.read(), None);
             if scope_all {
                 q.search.clear();
                 q.filters = FilterModel::new();
@@ -1173,25 +1196,43 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
     let mut collapsed_groups = use_signal(std::collections::HashSet::<String>::new);
     let mut show_group_menu = use_signal(|| false);
 
-    // Persist the layout whenever the user rearranges it. Reading the four signals
-    // inside the effect registers them as dependencies, so this re-runs exactly
-    // when order / hidden / pins / widths change — never on scroll, filter, etc.
-    if let Some(pkey) = props.persist_key {
+    // Stable DOM id per mounted grid instance so keyboard focus stays scoped
+    // when multiple grids coexist on the same page.
+    let grid_dom_id = use_hook(|| {
+        let id = NEXT_GRID_DOM_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("dxg-grid-{id}")
+    });
+
+    // Move real browser focus to the active cell when navigating with arrow keys.
+    {
+        let grid_dom_id = grid_dom_id.clone();
         use_effect(move || {
-            // Sort the set/map-derived fields so the encoded string is stable (a
-            // HashSet/HashMap iterates in arbitrary order); `order` keeps its
-            // meaningful sequence.
-            let mut hidden: Vec<String> = hidden_cols.read().iter().map(|k| k.to_string()).collect();
-            hidden.sort();
-            let mut pins: Vec<String> = pinned_cols.read().iter().map(|k| k.to_string()).collect();
-            pins.sort();
-            let mut widths: Vec<(String, f64)> = col_widths.read().iter().map(|(k, w)| (k.to_string(), *w)).collect();
-            widths.sort_by(|a, b| a.0.cmp(&b.0));
-            let layout =
-                GridLayout { order: col_order.read().iter().map(|k| k.to_string()).collect(), hidden, pins, widths };
-            crate::storage::set(&format!("grid:{pkey}"), &layout.encode());
+            let active = *focus_cell.read();
+            let is_kbd = *kbd_nav.read();
+            if is_kbd && active.is_some() {
+                focus_kbd_cell_dom(&grid_dom_id);
+            }
         });
     }
+
+    // Persist the layout whenever the user rearranges it. Unconditional hook call
+    // keeps hook order invariant even if `persist_key` changes across renders.
+    let persist_key = props.persist_key;
+    use_effect(move || {
+        let Some(pkey) = persist_key else { return };
+        // Sort the set/map-derived fields so the encoded string is stable (a
+        // HashSet/HashMap iterates in arbitrary order); `order` keeps its
+        // meaningful sequence.
+        let mut hidden: Vec<String> = hidden_cols.read().iter().map(|k| k.to_string()).collect();
+        hidden.sort();
+        let mut pins: Vec<String> = pinned_cols.read().iter().map(|k| k.to_string()).collect();
+        pins.sort();
+        let mut widths: Vec<(String, f64)> = col_widths.read().iter().map(|(k, w)| (k.to_string(), *w)).collect();
+        widths.sort_by(|a, b| a.0.cmp(&b.0));
+        let layout =
+            GridLayout { order: col_order.read().iter().map(|k| k.to_string()).collect(), hidden, pins, widths };
+        crate::storage::set(&format!("grid:{pkey}"), &layout.encode());
+    });
 
     // ── pipeline: delegated to grid-core + grid-plugin-api ───────────────────
     // search (grid-core semantics) → per-column filters (FilterStage) →
@@ -1217,9 +1258,13 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
     // cell edit upstream would then never show). Cloning an `Rc` is a refcount
     // bump, so this stays allocation-free.
     let mut rows_sig = use_signal(|| props.rows.clone());
-    if *rows_sig.peek() != props.rows {
+    if !Rc::ptr_eq(&rows_sig.peek(), &props.rows) {
         rows_sig.set(props.rows.clone());
     }
+    // Isolate query-defining fields so selection and view toggles do not trigger
+    // local re-filtering or duplicate remote `on_query` fetches.
+    let query_model = use_memo(move || grid.read().model().clone());
+
     let local_page = {
         let cols = props.columns.clone();
         let search_text = props.search_text;
@@ -1228,23 +1273,24 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
                 // Don't run the local pipeline in remote mode (rows may be empty).
                 return GridPage { rows: Vec::new(), total: 0, page: 0, page_count: 1, aggregates: Vec::new() };
             }
-            let q = build_grid_query(&cols, &filters.read(), &grid.read(), &extra_sorts.read(), *group_by.read());
+            let q =
+                build_grid_query(&cols, &filters.read(), &query_model.read(), &extra_sorts.read(), *group_by.read());
             let ecols = engine_columns(&cols);
             let provider = LocalProvider::new(rows_sig.read().clone(), &ecols).search_opt(search_text);
             provider.query(&q)
         })
     };
 
-    // Remote mode: push the query to the host whenever it changes. Reading the
-    // query-defining signals inside the effect makes it re-fire exactly then.
-    if remote {
+    // Remote mode: push the query to the host whenever it changes. Kept unconditional
+    // so hook order stays invariant if `on_query` toggles across renders.
+    {
         let cols = props.columns.clone();
         let on_query = props.on_query;
         use_effect(move || {
-            let q = build_grid_query(&cols, &filters.read(), &grid.read(), &extra_sorts.read(), *group_by.read());
-            if let Some(h) = on_query {
-                h.call(q);
-            }
+            let Some(h) = on_query else { return };
+            let q =
+                build_grid_query(&cols, &filters.read(), &query_model.read(), &extra_sorts.read(), *group_by.read());
+            h.call(q);
         });
     }
 
@@ -1281,7 +1327,7 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
             let Some(fname) = fname else { return };
             // Export keeps the user's sort (group_by = None) — a flat file regardless
             // of the on-screen grouping.
-            let mut q = build_grid_query(&cols, &filters.read(), &grid.read(), &extra_sorts.read(), None);
+            let mut q = build_grid_query(&cols, &filters.read(), grid.read().model(), &extra_sorts.read(), None);
             if scope_all {
                 // Whole dataset: drop search + filters, keep the sort.
                 q.search.clear();
@@ -1816,7 +1862,6 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
                                             filters.write().insert(key, (op, String::new()));
                                         } else if prev_val.trim().is_empty() {
                                             filters.write().remove(key);
-                                            filters.write().insert(key, (op, prev_val));
                                         } else {
                                             filters.write().insert(key, (op, prev_val));
                                         }
@@ -1878,13 +1923,16 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
             // the scrollbar lurch to the end). We force it on the row AND clip cells
             // (below) so tall content can't push past it. Non-virtual rows flow free.
             let h = if fixed_h { format!("height:{ROW_H}px") } else { String::new() };
+            let aria_rowindex = cur * psize + r_idx + 2;
             rsx! {
                 tr {
+                    key: "{id}",
                     // Selection + virtualization are state; borders/hover/fill are CSS
                     // ([data-selected], .dxg-row[data-virtualized] clips to ROW_H).
                     class: "dxg-row",
                     style: "{h}",
                     role: "row",
+                    "aria-rowindex": "{aria_rowindex}",
                     "data-selected": if is_sel { "true" },
                     "data-virtualized": if fixed_h { "true" },
                     "data-clickable": if props.on_row_click.is_some() { "true" },
@@ -2349,7 +2397,7 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
                                                     let q = build_grid_query(
                                                         &cols,
                                                         &filters.read(),
-                                                        &grid.read(),
+                                                        grid.read().model(),
                                                         &extra_sorts.read(),
                                                         *group_by.read(),
                                                     );
@@ -2850,10 +2898,12 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
                         scroll_top.set(e.data().scroll_top());
                     },
                     table {
+                        id: "{grid_dom_id}",
                         class: "dxg-table",
                         role: "grid",
+                        "aria-multiselectable": if props.selectable { "true" },
                         "aria-rowcount": "{total}",
-                        "aria-colcount": "{nav_max_col}",
+                        "aria-colcount": "{nav_max_col + usize::from(props.selectable) + usize::from(props.actions.is_some())}",
                         // Grid-level keyboard navigation (roving tabindex). Arrows move
                         // the focused cell; Home/End jump to row ends; Enter opens an
                         // editable cell's editor; Space toggles row selection. We act

@@ -16,12 +16,9 @@
 //!   builds (`export-rich` feature — desktop POS / mobile, where offline local
 //!   encoding matters and bundle size doesn't).
 //!
-//! Downloads go through a single one-shot `document::eval` Blob download — no
-//! event listeners or per-mount handlers, which would corrupt the wasm executor
-//! (see [[dioxus-js-callbacks]]). Binary payloads are base64'd for safe transport
-//! across the JS string boundary and decoded back to bytes in the browser.
-
-use dioxus::prelude::*;
+//! Downloads use typed `web_sys` Blob + Object URL + `<a download>` APIs
+//! directly from WASM — zero `document::eval`, zero base64 round-trips, and no
+//! JS string-boundary escaping.
 
 /// The current view, already projected to strings by the grid (after search +
 /// filters + sort, for the chosen page span). One `headers` row, then `rows`.
@@ -254,129 +251,81 @@ pub fn export(data: &ExportData, format: ExportFormat, filename: &str) -> bool {
         };
     }
 
-    // Web: hand Excel/PDF to the server. The heavy encoders aren't in this bundle.
     #[cfg(not(feature = "export-rich"))]
     {
-        server_export(data, format, filename);
-        true
+        let _ = (data, format, filename);
+        false
     }
 }
 
-/// Is a format selectable in the export menu for this build? CSV always; Excel
-/// and PDF are always offered — locally (native) or via the server (web).
-pub fn format_available(_format: ExportFormat) -> bool {
-    true
-}
-
-/// Escape a string as a JSON string literal (with surrounding quotes).
-#[cfg(not(feature = "export-rich"))]
-fn json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+/// Is a format available locally in this build? CSV is always available; Excel
+/// requires `export-rich`; PDF requires `export-rich` with an embedded font.
+pub fn format_available(format: ExportFormat) -> bool {
+    match format {
+        ExportFormat::Csv => true,
+        ExportFormat::Xlsx => cfg!(feature = "export-rich"),
+        ExportFormat::Pdf => {
+            #[cfg(feature = "export-rich")]
+            {
+                embedded_font().is_some()
+            }
+            #[cfg(not(feature = "export-rich"))]
+            {
+                false
+            }
         }
     }
-    out.push('"');
-    out
 }
 
-/// A JSON array of strings.
-#[cfg(not(feature = "export-rich"))]
-fn json_arr(items: &[String]) -> String {
-    let mut out = String::from("[");
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push_str(&json_str(item));
-    }
-    out.push(']');
-    out
-}
-
-/// POST the projected view to the server export endpoint and download the file it
-/// returns. Used on the web target where the heavy encoders aren't bundled — the
-/// server (which owns the data + fonts + signing keys) renders the file. One-shot
-/// `eval` (no listeners) so it can't corrupt the wasm executor; the fetch streams
-/// the response straight into a Blob download.
-#[cfg(not(feature = "export-rich"))]
-fn server_export(data: &ExportData, format: ExportFormat, filename: &str) {
-    // Build the request JSON by hand (no serde_json dep in `ui`): headers + string
-    // rows + title + format. `json_str`/`json_arr` escape per the JSON spec.
-    let mut payload = String::from("{");
-    payload.push_str(&format!("\"format\":{},", json_str(format.extension())));
-    payload.push_str(&format!("\"filename\":{},", json_str(filename)));
-    payload.push_str(&format!("\"title\":{},", json_str(&data.title)));
-    payload.push_str(&format!("\"headers\":{},", json_arr(&data.headers)));
-    payload.push_str("\"rows\":[");
-    for (i, row) in data.rows.iter().enumerate() {
-        if i > 0 {
-            payload.push(',');
-        }
-        payload.push_str(&json_arr(row));
-    }
-    payload.push_str("]}");
-    // Escape for safe single-quoted embedding in the eval string. The JSON itself
-    // already escaped `"` and control chars; here we only guard the JS string.
-    let body = payload.replace('\\', "\\\\").replace('\'', "\\'").replace('\n', "\\n");
-    let name = filename.replace('\'', "");
-    let mime = format.mime();
-    let js = format!(
-        "(async()=>{{try{{\
-           const res=await fetch('/api/v1/export',{{method:'POST',\
-             headers:{{'Content-Type':'application/json'}},body:'{body}'}});\
-           if(!res.ok)return;\
-           const blob=await res.blob();\
-           const u=URL.createObjectURL(new Blob([blob],{{type:'{mime}'}}));\
-           const a=document.createElement('a');a.href=u;a.download='{name}';\
-           document.body.appendChild(a);a.click();a.remove();\
-           setTimeout(()=>URL.revokeObjectURL(u),1000);\
-         }}catch(e){{}}}})()"
-    );
-    let _ = document::eval(&js);
-}
-
-/// Base64-encode (standard alphabet) for safe transport across the JS boundary.
-fn base64(bytes: &[u8]) -> String {
-    const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
-        out.push(ALPHA[(n >> 18 & 63) as usize] as char);
-        out.push(ALPHA[(n >> 12 & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { ALPHA[(n >> 6 & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { ALPHA[(n & 63) as usize] as char } else { '=' });
-    }
-    out
-}
-
-/// Fire-and-forget binary download: base64 → Blob → click an `<a download>`.
-/// One-shot eval (no listeners) so it can't corrupt the wasm executor.
+/// Trigger a browser file download using typed `web_sys` Blob + `<a download>`
+/// APIs (zero `document::eval`). No-op on non-WASM targets.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 fn download_bytes(filename: &str, bytes: &[u8], mime: &str) {
-    let b64 = base64(bytes);
-    // base64 is alphanumeric + `+/=`, and the filename/mime are quoted below — all
-    // JS-string-safe, so no further escaping is needed beyond the quotes.
-    let js = format!(
-        "try{{\
-           const bin=atob('{b64}');\
-           const len=bin.length;const arr=new Uint8Array(len);\
-           for(let i=0;i<len;i++)arr[i]=bin.charCodeAt(i);\
-           const b=new Blob([arr],{{type:'{mime}'}});\
-           const u=URL.createObjectURL(b);\
-           const a=document.createElement('a');a.href=u;a.download='{name}';\
-           document.body.appendChild(a);a.click();a.remove();\
-           setTimeout(function(){{URL.revokeObjectURL(u);}},1000);\
-         }}catch(e){{}}",
-        name = filename.replace('\'', "")
-    );
-    let _ = document::eval(&js);
+    use wasm_bindgen::JsCast;
+
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Some(document) = window.document() else {
+        return;
+    };
+
+    let array = js_sys::Uint8Array::from(bytes);
+    let parts = js_sys::Array::of1(&array.into());
+    let bag = web_sys::BlobPropertyBag::new();
+    bag.set_type(mime);
+
+    let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &bag) else {
+        return;
+    };
+    let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
+        return;
+    };
+
+    if let Ok(el) = document.create_element("a") {
+        if let Ok(anchor) = el.dyn_into::<web_sys::HtmlAnchorElement>() {
+            anchor.set_href(&url);
+            anchor.set_download(filename);
+            if let Some(body) = document.body() {
+                let _ = body.append_child(&anchor);
+                anchor.click();
+                let _ = body.remove_child(&anchor);
+            }
+        }
+    }
+    let _ = web_sys::Url::revoke_object_url(&url);
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn download_bytes(_filename: &str, _bytes: &[u8], _mime: &str) {}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_available, ExportFormat};
+
+    #[test]
+    fn format_available_matches_compiled_features() {
+        assert!(format_available(ExportFormat::Csv));
+        assert_eq!(format_available(ExportFormat::Xlsx), cfg!(feature = "export-rich"));
+    }
 }
