@@ -28,6 +28,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use dioxus::html::input_data::keyboard_types::NamedKey;
 use dioxus::prelude::*;
 use grid_plugin_api::{AggValue, CellValue, Filter, FilterModel, FilterOp, MultiSort, Sort};
 use grid_state::{GridState, ViewMode};
@@ -834,6 +835,20 @@ pub struct DataGridProps<T: Clone + PartialEq + 'static> {
     /// renders this directly (and `rows` may be empty). `None` while loading.
     #[props(default)]
     pub remote_page: Option<GridPage<T>>,
+    /// Optional custom empty-state element rendered when no rows match.
+    /// Falls back to `empty_label` when `None`.
+    #[props(default)]
+    pub empty: Option<Element>,
+    /// Optional custom loading skeleton/element rendered when `loading == true`.
+    /// Falls back to the built-in `Spinner` when `None`.
+    #[props(default)]
+    pub loading_slot: Option<Element>,
+    /// Optional custom footer/pagination element replacing the built-in `.dxg-pagination` bar.
+    #[props(default)]
+    pub footer: Option<Element>,
+    /// Extra global attributes (`class`, `style`, `id`, `data-*`) spread onto `.dxg-root`.
+    #[props(extends = GlobalAttributes)]
+    pub attributes: Vec<Attribute>,
 }
 
 /// Erased entry point: does the `T`-specific projection, then hands a `T`-free
@@ -1035,6 +1050,10 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
         aggregates: page_val.aggregates.clone(),
         toolbar: props.toolbar.clone(),
         bulk: props.bulk.clone(),
+        empty: props.empty.clone(),
+        loading_slot: props.loading_slot.clone(),
+        footer: props.footer.clone(),
+        attributes: props.attributes.clone(),
     };
 
     rsx! { crate::erased_render::ErasedDataGrid { grid: model, state } }
@@ -2010,11 +2029,11 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
                                                         let mut commit = commit.clone();
                                                         move |e: KeyboardEvent| {
                                                             match e.key() {
-                                                                Key::Enter => {
+                                                                Key::Named(NamedKey::Enter) => {
                                                                     e.prevent_default();
                                                                     commit();
                                                                 }
-                                                                Key::Escape => {
+                                                                Key::Named(NamedKey::Escape) => {
                                                                     e.prevent_default();
                                                                     editing.set(None);
                                                                 }
@@ -2108,6 +2127,7 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
             class: "dxg-root",
             "data-view": if is_card { "card" } else { "table" },
             "data-loading": if props.loading { "true" },
+            ..props.attributes.clone(),
             // Drag overlay: only mounted while a column is being resized. It covers
             // the viewport so the pointer keeps reporting moves even outside the
             // header, and commits the new width on release — all via Dioxus events
@@ -2852,22 +2872,32 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
                                 let Some((r, c)) = *focus_cell.peek() else { return };
                                 // Any navigation key means the user is driving by keyboard
                                 // — show the focus ring from here on.
-                                if matches!(e.key(), Key::ArrowDown | Key::ArrowUp | Key::ArrowRight | Key::ArrowLeft | Key::Home | Key::End) {
+                                if matches!(
+                                    e.key(),
+                                    Key::Named(
+                                        NamedKey::ArrowDown
+                                            | NamedKey::ArrowUp
+                                            | NamedKey::ArrowRight
+                                            | NamedKey::ArrowLeft
+                                            | NamedKey::Home
+                                            | NamedKey::End
+                                    )
+                                ) {
                                     kbd_nav.set(true);
                                 }
                                 let mut handled = true;
                                 match e.key() {
-                                    Key::ArrowDown => {
+                                    Key::Named(NamedKey::ArrowDown) => {
                                         focus_cell.set(Some(((r + 1).min(nav_max_row.saturating_sub(1)), c)))
                                     }
-                                    Key::ArrowUp => focus_cell.set(Some((r.saturating_sub(1), c))),
-                                    Key::ArrowRight => {
+                                    Key::Named(NamedKey::ArrowUp) => focus_cell.set(Some((r.saturating_sub(1), c))),
+                                    Key::Named(NamedKey::ArrowRight) => {
                                         focus_cell.set(Some((r, (c + 1).min(nav_max_col.saturating_sub(1)))))
                                     }
-                                    Key::ArrowLeft => focus_cell.set(Some((r, c.saturating_sub(1)))),
-                                    Key::Home => focus_cell.set(Some((r, 0))),
-                                    Key::End => focus_cell.set(Some((r, nav_max_col.saturating_sub(1)))),
-                                    Key::Enter => {
+                                    Key::Named(NamedKey::ArrowLeft) => focus_cell.set(Some((r, c.saturating_sub(1)))),
+                                    Key::Named(NamedKey::Home) => focus_cell.set(Some((r, 0))),
+                                    Key::Named(NamedKey::End) => focus_cell.set(Some((r, nav_max_col.saturating_sub(1)))),
+                                    Key::Named(NamedKey::Enter) => {
                                         if let (Some((key, true)), Some(row)) = (
                                             nav_cols.get(c).copied(),
                                             nav_rows.get(r),
@@ -3096,9 +3126,13 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
                                     td {
                                         colspan: "99",
                                         class: "dxg-state-cell",
-                                        div { class: "dxg-loading",
-                                            Spinner {}
-                                            span { class: "dxg-state-text", "Loading…" }
+                                        if let Some(custom_loading) = props.loading_slot.clone() {
+                                            div { class: "dxg-loading", {custom_loading} }
+                                        } else {
+                                            div { class: "dxg-loading",
+                                                Spinner {}
+                                                span { class: "dxg-state-text", "Loading…" }
+                                            }
                                         }
                                     }
                                 }
@@ -3107,7 +3141,11 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
                                     td {
                                         colspan: "99",
                                         class: "dxg-state-cell dxg-empty",
-                                        "{props.empty_label}"
+                                        if let Some(custom_empty) = props.empty.clone() {
+                                            {custom_empty}
+                                        } else {
+                                            "{props.empty_label}"
+                                        }
                                     }
                                 }
                             } else if grouped {
@@ -3277,12 +3315,20 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
             } else {
                 // ── Card (gallery) grid ──────────────────────────────────────
                 if props.loading {
-                    div { class: "dxg-state-box dxg-loading",
-                        Spinner {}
-                        span { class: "dxg-state-text", "Loading…" }
+                    if let Some(custom_loading) = props.loading_slot.clone() {
+                        div { class: "dxg-state-box dxg-loading", {custom_loading} }
+                    } else {
+                        div { class: "dxg-state-box dxg-loading",
+                            Spinner {}
+                            span { class: "dxg-state-text", "Loading…" }
+                        }
                     }
                 } else if page_rows.is_empty() {
-                    div { class: "dxg-state-box dxg-empty", "{props.empty_label}" }
+                    if let Some(custom_empty) = props.empty.clone() {
+                        div { class: "dxg-state-box dxg-empty", {custom_empty} }
+                    } else {
+                        div { class: "dxg-state-box dxg-empty", "{props.empty_label}" }
+                    }
                 } else {
                     div { class: "dxg-card-grid",
                         for row in page_rows.iter() {
@@ -3487,10 +3533,10 @@ pub fn DataGrid<T: Clone + PartialEq + 'static>(props: DataGridProps<T>) -> Elem
                 }
             }
 
-            // ── Footer: range · page-size · pager ────────────────────────────
-            // Full: always shown when there are rows. Minimal: only when the data
-            // actually spills past one page (otherwise a small set shows no footer).
-            if !props.loading && total > 0 && (!minimal || pages > 1) {
+            // ── Footer: custom slot or range · page-size · pager ─────────────
+            if let Some(custom_footer) = props.footer.clone() {
+                {custom_footer}
+            } else if !props.loading && total > 0 && (!minimal || pages > 1) {
                 div { class: "dxg-pagination",
                     span { class: "dxg-page-range", "Showing {from}–{to} of {total}" }
                     div { class: "dxg-toolbar-spacer" }

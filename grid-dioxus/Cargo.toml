@@ -46,3 +46,6 @@ export-rich = ["dep:rust_xlsxwriter", "rust_xlsxwriter/wasm", "dep:krilla"]
 #   force-erased   → always erased (small size, even on native)
 force-mono = []
 force-erased = []
+
+[dev-dependencies]
+dioxus-ssr = "0.8.0-alpha.4"
